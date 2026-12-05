@@ -87,7 +87,7 @@ func _tint_fur(n: Node, color: Color) -> void:
         _tint_fur(c, color)
 
 ## head_xf / l_xf / r_xf are WORLD transforms of the tracked head and the two controllers.
-func apply_pose(delta: float, head_xf: Transform3D, l_xf: Transform3D, r_xf: Transform3D) -> void:
+func apply_pose(delta: float, head_xf: Transform3D, l_xf: Transform3D, r_xf: Transform3D, arm_scale: float = 1.0) -> void:
     if not ready_to_pose:
         return
     # Torso yaw follows where the head is looking (smoothed).
@@ -107,10 +107,10 @@ func apply_pose(delta: float, head_xf: Transform3D, l_xf: Transform3D, r_xf: Tra
     var centre_local: Vector3 = rest["Head"] + head_rel * NECK_TO_HEAD
     global_transform = Transform3D(torso, head_xf.origin - torso * centre_local)
 
-    _solve_arm("L", l_xf)
-    _solve_arm("R", r_xf)
+    _solve_arm("L", l_xf, arm_scale)
+    _solve_arm("R", r_xf, arm_scale)
 
-func _solve_arm(side: String, xf: Transform3D) -> void:
+func _solve_arm(side: String, xf: Transform3D, arm_scale: float) -> void:
     var inv: Transform3D = skeleton.global_transform.affine_inverse()
     var s_rest: Vector3 = rest["UpperArm_" + side]
     var e_rest: Vector3 = rest["LowerArm_" + side]
@@ -119,8 +119,10 @@ func _solve_arm(side: String, xf: Transform3D) -> void:
     var wrist_world: Vector3 = xf.origin + xf.basis * Vector3(0.0, 0.0, WRIST_BACK)
     var t: Vector3 = inv * wrist_world
 
-    var l1: float = s_rest.distance_to(e_rest)
-    var l2: float = e_rest.distance_to(w_rest)
+    # Long arms: the upper arm bone is scaled uniformly (lower arm inherits it), the wrist
+    # cancels it so the hand keeps its size. Uniform scales commute with rotations -> no shear.
+    var l1: float = s_rest.distance_to(e_rest) * arm_scale
+    var l2: float = e_rest.distance_to(w_rest) * arm_scale
     var to_t: Vector3 = t - s_rest
     var d_raw: float = to_t.length()
     var dir: Vector3 = to_t / maxf(d_raw, 0.0001)
@@ -145,6 +147,9 @@ func _solve_arm(side: String, xf: Transform3D) -> void:
     var hand_b: Basis = (inv.basis * xf.basis * hand_rot).orthonormalized()
     var q3: Quaternion = hand_b.get_rotation_quaternion()
 
+    skeleton.set_bone_pose_scale(idx["UpperArm_" + side], Vector3.ONE * arm_scale)
+    skeleton.set_bone_pose_scale(idx["LowerArm_" + side], Vector3.ONE)
+    skeleton.set_bone_pose_scale(idx["Wrist_" + side], Vector3.ONE / arm_scale)
     skeleton.set_bone_pose_rotation(idx["UpperArm_" + side], q1)
     skeleton.set_bone_pose_rotation(idx["LowerArm_" + side], q1.inverse() * q2)
     skeleton.set_bone_pose_rotation(idx["Wrist_" + side], q2.inverse() * q3)

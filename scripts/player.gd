@@ -14,6 +14,7 @@ extends CharacterBody3D
 
 const AvatarScript = preload("res://scripts/avatar.gd")
 const SplashScript = preload("res://scripts/splash.gd")
+const MenuScript = preload("res://scripts/mod_menu.gd")
 
 # ---- tuning -------------------------------------------------------------------------------
 const GRAVITY := 9.8
@@ -35,6 +36,14 @@ const MAX_SWIM_SPEED := 5.5
 const BODY_HALF_HEIGHT := 0.5
 
 const CAM_THIRD := Vector3(0.0, 0.55, 2.6)   # camera offset from the monke, in monke yaw space
+
+# ---- mods ---------------------------------------------------------------------------------
+const FLY_SPEED := 9.0              # hold right trigger, fly where you look
+const FLY_DRAG := 3.5
+const LONG_ARM_SCALE := 2.0         # arm reach multiplier
+const PLATFORM_SIZE := Vector3(0.55, 0.05, 0.55)
+const PLATFORM_DROP := 0.13         # platform sits this far below the hand (so you can rest on it)
+const GRIP_ON := 0.6                # grip pressure that spawns a platform
 
 # ---- set by main.gd -----------------------------------------------------------------------
 var xr_active := false
@@ -69,6 +78,15 @@ var _turn_latched := false
 var _gripping := false
 var _on_ground := false
 var _last_submerge := 0.0
+
+# ---- mod state ----------------------------------------------------------------------------
+var menu = null                     # mod_menu.gd instance
+var mods: Dictionary = {
+    "fly": false, "long_arms": false, "platforms": false,
+    "invisible_platforms": false, "sticky_platforms": false}
+var platform_bodies: Array = [null, null]
+var _stuck := false
+var _launch_cd := 0.0
 
 # ---- skins --------------------------------------------------------------------------------
 var skins: Array[PackedScene] = []
@@ -160,6 +178,11 @@ func _ready() -> void:
             skins.append(ps)
     _apply_skin()
 
+    menu = MenuScript.new()
+    menu.top_level = true
+    add_child(menu)
+    menu.mod_toggled.connect(_on_mod_toggled)
+
 func _build_underwater_overlay() -> void:
     underwater_quad = MeshInstance3D.new()
     var q := QuadMesh.new()
@@ -195,12 +218,119 @@ func _on_button(button_name: String, hand: int) -> void:
         elif button_name == "primary_click":    # right stick click: first / third person
             toggle_view()
     else:
-        if button_name == "menu_button" or button_name == "by_button":   # left menu / Y: respawn
+        if button_name == "ax_button":                                    # left X: mod menu
+            menu.set_open(not menu.is_open())
+        elif button_name == "menu_button" or button_name == "by_button":  # left menu / Y: respawn
             respawn()
 
 func toggle_view() -> void:
     third_person = not third_person
     origin.position = CAM_THIRD if third_person else Vector3.ZERO
+
+# ---- mods ---------------------------------------------------------------------------------
+func _on_mod_toggled(id: String, enabled: bool) -> void:
+    mods[id] = enabled
+    if id == "long_arms":
+        _reset_hand_anchors()
+        for i in 2:
+            prev_local[i] = _eff_hand(i).origin
+    if id == "fly" and enabled:
+        _stuck = false
+    _haptic(1, 0.5)
+
+## Hand pose in playspace, with the Long Arms reach multiplier applied around the shoulders.
+func _eff_hand(i: int) -> Transform3D:
+    var t: Transform3D = hand_local[i]
+    if mods["long_arms"]:
+        var pivot: Vector3 = head_local.origin + Vector3(0.0, -0.2, 0.0)
+        t.origin = pivot + (t.origin - pivot) * LONG_ARM_SCALE
+    return t
+
+func _fly_move(delta: float) -> void:
+    var thrust := false
+    var dir := Vector3.ZERO
+    if xr_active:
+        if hands[1].get_float("trigger") > 0.4:
+            thrust = true
+            dir = (global_transform.basis * head_local.basis) * Vector3(0.0, 0.0, -1.0)
+    else:
+        var b: Basis = global_transform.basis * debug_camera.transform.basis
+        if Input.is_key_pressed(KEY_W): dir -= b.z
+        if Input.is_key_pressed(KEY_S): dir += b.z
+        if Input.is_key_pressed(KEY_A): dir -= b.x
+        if Input.is_key_pressed(KEY_D): dir += b.x
+        if Input.is_key_pressed(KEY_SPACE): dir += Vector3.UP
+        if Input.is_key_pressed(KEY_SHIFT): dir -= Vector3.UP
+        thrust = dir.length() > 0.01
+    if thrust:
+        velocity = velocity.lerp(dir.normalized() * FLY_SPEED, 1.0 - exp(-6.0 * delta))
+    else:
+        velocity *= maxf(0.0, 1.0 - FLY_DRAG * delta)
+
+func _update_platforms() -> void:
+    var enabled: bool = mods["platforms"] or mods["invisible_platforms"] or mods["sticky_platforms"]
+    for i in 2:
+        var grip := 0.0
+        if enabled:
+            if xr_active:
+                grip = hands[i].get_float("grip")
+            elif Input.is_key_pressed(KEY_Q if i == 0 else KEY_E):
+                grip = 1.0
+        if enabled and grip > GRIP_ON:
+            if platform_bodies[i] == null:
+                platform_bodies[i] = _spawn_platform(i)
+        elif platform_bodies[i] != null:
+            platform_bodies[i].queue_free()
+            platform_bodies[i] = null
+
+func _spawn_platform(i: int) -> StaticBody3D:
+    var hxf: Transform3D = global_transform * _eff_hand(i)
+    var f: Vector3 = -hxf.basis.z
+    f.y = 0.0
+    var yaw := 0.0
+    if f.length() > 0.1:
+        yaw = atan2(-f.x, -f.z)
+    var body := StaticBody3D.new()
+    body.collision_layer = 1
+    body.collision_mask = 0
+    var cs := CollisionShape3D.new()
+    var box := BoxShape3D.new()
+    box.size = PLATFORM_SIZE
+    cs.shape = box
+    body.add_child(cs)
+    var mi := MeshInstance3D.new()
+    var bm := BoxMesh.new()
+    bm.size = PLATFORM_SIZE
+    mi.mesh = bm
+    var m := StandardMaterial3D.new()
+    m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+    m.albedo_color = Color(0.30, 0.90, 0.35) if mods["sticky_platforms"] else Color(0.35, 0.55, 0.95)
+    mi.material_override = m
+    mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+    mi.visible = not mods["invisible_platforms"]
+    body.add_child(mi)
+    if mods["sticky_platforms"]:
+        body.set_meta("sticky", true)
+    var world: Node = get_parent()          # Main sits at the origin, so local == world
+    world.add_child(body)
+    body.transform = Transform3D(Basis(Vector3.UP, yaw), hxf.origin - Vector3(0.0, PLATFORM_DROP, 0.0))
+    return body
+
+func _update_menu(delta: float) -> void:
+    if not menu.is_open():
+        return
+    var cam_space: Transform3D = origin.global_transform    # where you actually see your hands
+    var head_w: Vector3 = head_node.global_position
+    var pos: Vector3 = (cam_space * hand_local[0]).origin + Vector3(0.0, 0.24, 0.0)
+    var z: Vector3 = (head_w - pos).normalized()
+    var x: Vector3 = Vector3.UP.cross(z)
+    if x.length() < 0.01:
+        x = Vector3.RIGHT
+    x = x.normalized()
+    var y: Vector3 = z.cross(x)
+    menu.global_transform = Transform3D(Basis(x, y, z), pos)
+    var tip: Vector3 = (cam_space * hand_local[1]) * Vector3(0.0, 0.0, -0.08)
+    menu.update_poke(tip, delta)
 
 # ---- tracking -----------------------------------------------------------------------------
 func _sample_tracking() -> void:
@@ -230,42 +360,56 @@ func _physics_process(delta: float) -> void:
         _inited = true
         _reset_hand_anchors()
         for i in 2:
-            prev_local[i] = hand_local[i].origin
+            prev_local[i] = _eff_hand(i).origin
 
     # Colliders follow the real head position inside the playspace.
     head_shape.position = head_local.origin
     body_shape.position = head_local.origin + Vector3(0.0, -0.30, 0.0)
 
     _gripping = false
+    _launch_cd = maxf(0.0, _launch_cd - delta)
+    var flying: bool = mods["fly"]
     if xr_active:
         _handle_turning()
         _hand_locomotion(delta)
-    else:
+    elif not flying:
         _desktop_move(delta)
+    _update_platforms()
 
-    if not _gripping:
-        velocity.y -= GRAVITY * delta
-    _water_forces(delta)
+    if flying:
+        _fly_move(delta)                  # no gravity, no buoyancy
+    else:
+        if not _gripping and not _stuck:
+            velocity.y -= GRAVITY * delta
+        _water_forces(delta)
     velocity = velocity.limit_length(MAX_SPEED)
 
     move_and_slide()
 
     _on_ground = false
+    _stuck = false
     for k in get_slide_collision_count():
         var col := get_slide_collision(k)
         if col.get_normal().y > 0.55:
             _on_ground = true
-            var f: float = pow(0.03, delta)      # ground friction
-            velocity.x *= f
-            velocity.z *= f
-            break
+        var obj: Object = col.get_collider()
+        if obj != null and obj.has_meta("sticky") and _launch_cd <= 0.0 and not flying:
+            _stuck = true                 # sticky platform: cling to it
+    if _stuck:
+        velocity = Vector3.ZERO
+    elif _on_ground and not flying:
+        var f: float = pow(0.03, delta)   # ground friction
+        velocity.x *= f
+        velocity.z *= f
 
     _safety_check()
 
 func _process(delta: float) -> void:
     _sample_tracking()
     var a: Transform3D = global_transform
-    avatar.apply_pose(delta, a * head_local, a * hand_local[0], a * hand_local[1])
+    var arm_scale: float = LONG_ARM_SCALE if mods["long_arms"] else 1.0
+    avatar.apply_pose(delta, a * head_local, a * _eff_hand(0), a * _eff_hand(1), arm_scale)
+    _update_menu(delta)
     underwater_quad.visible = head_node.global_position.y < water_level
     if not xr_active:
         debug_camera.transform = Transform3D(Basis(Vector3.RIGHT, _dbg_pitch), Vector3(0.0, 1.6, 0.0))
@@ -292,7 +436,7 @@ func turn_about_head(angle: float) -> void:
 
 func _reset_hand_anchors() -> void:
     for i in 2:
-        last_hand_world[i] = global_transform * hand_local[i].origin
+        last_hand_world[i] = global_transform * _eff_hand(i).origin
         touching[i] = false
         vel_hist[i].clear()
 
@@ -320,7 +464,7 @@ func _hand_locomotion(delta: float) -> void:
     var released_count := 0
 
     for i in 2:
-        var c_local: Vector3 = hand_local[i].origin
+        var c_local: Vector3 = _eff_hand(i).origin
         var desired: Vector3 = a * c_local
         var v_phys: Vector3 = (a.basis * (c_local - prev_local[i])) / delta
         prev_local[i] = c_local
@@ -355,11 +499,12 @@ func _hand_locomotion(delta: float) -> void:
         var launch: Vector3 = -(released_vel / float(released_count)) * JUMP_MULT
         if launch.length() >= MIN_LAUNCH:
             velocity = launch.limit_length(MAX_LAUNCH)
+            _launch_cd = 0.3
 
     a = global_transform
     for i in 2:
         if not touching[i]:
-            last_hand_world[i] = a * hand_local[i].origin
+            last_hand_world[i] = a * _eff_hand(i).origin
 
 func _haptic(i: int, amp: float) -> void:
     if xr_active:
@@ -377,6 +522,13 @@ func _unhandled_input(event: InputEvent) -> void:
                 Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
             KEY_V:
                 toggle_view()
+            KEY_M:
+                menu.set_open(not menu.is_open())
+            KEY_1: menu.toggle_index(0)
+            KEY_2: menu.toggle_index(1)
+            KEY_3: menu.toggle_index(2)
+            KEY_4: menu.toggle_index(3)
+            KEY_5: menu.toggle_index(4)
             KEY_X:
                 skin_index = (skin_index + 1) % maxi(skins.size(), 1)
                 _apply_skin()
@@ -404,6 +556,7 @@ func _desktop_move(delta: float) -> void:
     if Input.is_key_pressed(KEY_SPACE):
         if _on_ground:
             velocity.y = 5.0
+            _launch_cd = 0.3
         elif _last_submerge > 0.3:
             velocity.y = minf(velocity.y + 18.0 * delta, 3.0)
 
@@ -427,7 +580,7 @@ func _water_forces(delta: float) -> void:
     # Hands: splash + swim strokes (only when not gripping a surface).
     if xr_active:
         for i in 2:
-            var hw: Vector3 = global_transform * hand_local[i].origin
+            var hw: Vector3 = global_transform * _eff_hand(i).origin
             var wet: bool = hw.y < water_level
             if wet != hand_in_water[i]:
                 hand_in_water[i] = wet
@@ -450,4 +603,4 @@ func respawn() -> void:
     velocity = Vector3.ZERO
     _reset_hand_anchors()
     for i in 2:
-        prev_local[i] = hand_local[i].origin
+        prev_local[i] = _eff_hand(i).origin

@@ -277,7 +277,7 @@ func _spawn_player() -> void:
 func _build_desktop_help() -> void:
     var layer := CanvasLayer.new()
     var label := Label.new()
-    label.text = "DESKTOP TEST MODE (no headset)\nClick = capture mouse   Esc = release\nWASD move   Space jump / swim up   R respawn\nV first/third person   X skin   C fur colour"
+    label.text = "DESKTOP TEST MODE (no headset)\nClick = capture mouse   Esc = release\nWASD move   Space jump / swim up   R respawn\nV first/third person   X skin   C fur colour\nM mod menu   1-5 toggle mods (Fly, Long Arms, Platforms, Invisible, Sticky)\nHold Q / E = left / right platform   Fly: WASD + Space/Shift"
     label.position = Vector2(12.0, 10.0)
     layer.add_child(label)
     add_child(layer)

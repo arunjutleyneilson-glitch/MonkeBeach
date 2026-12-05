@@ -25,6 +25,20 @@ Gorilla-Tag-style VR game for Meta Quest, built with **Godot 4.6** (OpenXR, Comp
 | Right **B** | next fur colour |
 | Left menu or **Y** | respawn |
 
+## Mod menu
+
+Press **left X** to open the menu above your left hand, then **poke a button with your right fingertip** (a white dot shows where it is). Enabled mods turn red.
+
+| Mod | What it does |
+|---|---|
+| Fly | Hold the **right trigger** to fly where you are looking. Let go to hover. |
+| Long Arms | Doubles your reach (and the monke's arms stretch to match). Change `LONG_ARM_SCALE` in `player.gd`. |
+| Platforms | Hold a **grip** to drop a solid platform under that hand; release to remove it. |
+| Invisible Platforms | Same, but the platform cannot be seen. |
+| Sticky Platforms | Platforms (green) that your body clings to. |
+
+Desktop test mode: **M** opens the menu, **1-5** toggle the mods, hold **Q / E** for the left / right platform, and with Fly on use WASD + Space / Shift.
+
 ## Test on desktop (no headset)
 
 Open the folder in Godot 4.6 and press Play. WASD, mouse (click to capture), Space = jump/swim up, V view, X skin, C colour, R respawn.
@@ -33,6 +47,7 @@ Open the folder in Godot 4.6 and press Play. WASD, mouse (click to capture), Spa
 
 * `scripts/main.gd` - builds XR, sky, the map (materials, colliders, water level), spawns the player
 * `scripts/player.gd` - locomotion, water physics, camera rig, respawn (all tuning constants at the top)
+* `scripts/mod_menu.gd` - the floating mod menu
 * `scripts/avatar.gd` - skinned monke + arm IK driven by headset/controllers
 * `scripts/water.gdshader`, `scripts/splash.gd` - water look and splash particles
 * `assets/map` - Beach.fbx + textures; `assets/character` - monke `.glb` files
